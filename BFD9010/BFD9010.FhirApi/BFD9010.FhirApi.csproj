@@ -19,10 +19,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\BFD9010.Scanner\BFD9010.Scanner.csproj" />
+    <ProjectReference Include="..\BFD9010.Scanner.OI3D\BFD9010.Scanner.OI3D.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Folder Include="Models\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="BFD9010.FhirApi.Tests" />
   </ItemGroup>
 
 </Project>

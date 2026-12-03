@@ -202,6 +202,7 @@ Run `bfd9010_cli.exe` for the interactive command-line interface.
 - FHIR API endpoints: `documentation/API.md`
 - Deployment checklist: `documentation/DEPLOYMENT.md`
 - Multi-scanner architecture: `documentation/MULTI_SCANNER_ARCHITECTURE.md`
+- Ortho Insight 3D model scanner (ScannerType = OI3D): `documentation/OI3D_SCANNER.md`
 - Reverse engineering notes: `documentation/vidar/RE_Writeup.md`
 
 ### Configuration File Structure

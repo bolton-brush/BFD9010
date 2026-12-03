@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\BFD9010.FhirApi\BFD9010.FhirApi.csproj" />
+    <ProjectReference Include="..\BFD9010.Scanner.OI3D\BFD9010.Scanner.OI3D.csproj" />
   </ItemGroup>
 
 </Project>

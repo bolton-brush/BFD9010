@@ -19,7 +19,7 @@ public enum ScannerStatus
 /// <summary>
 /// Scanner service that wraps the BFD9010.Scanner library
 /// </summary>
-public class ScannerService
+public class ScannerService : IScannerStatusSource
 {
     private _DIGITIZERINFO? _digitizerInfo;
     private ScannerData? _scannerData;
