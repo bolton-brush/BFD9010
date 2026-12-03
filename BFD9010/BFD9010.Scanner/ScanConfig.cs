@@ -45,6 +45,20 @@ namespace BFD9010.Scanner
         // CorsOrigin: CORS origin(s) to allow (comma-separated for multiple origins)
         public string CorsOrigin { get; set; } = "https://wingate.case.edu";
 
+        // Scanner selection
+        // ScannerType: "Vidar" (radiographic film scanner, default) or "OI3D" (Ortho Insight 3D desktop 3D model scanner)
+        public string ScannerType { get; set; } = "Vidar";
+
+        // Ortho Insight 3D settings (used only when ScannerType = OI3D; see documentation/OI3D_SCANNER.md)
+        public string OI3DInstallPath { get; set; } = "C:\\Program Files (x86)\\Ortho Insight 3D";
+        public string OI3DOutputPath { get; set; } = "~\\Desktop\\OI3DScans";
+        public string OI3DDefaultScanType { get; set; } = "mod";
+        public string OI3DLaserExposure { get; set; } = "0.003";
+        public int OI3DQuality { get; set; } = 3;
+        public int OI3DScanTimeoutMinutes { get; set; } = 25;
+        // Path of a PLY from an earlier scan; when set, scans are simulated and the scanner is never used
+        public string OI3DSimulationPly { get; set; } = "";
+
         /// <summary>
         /// Loads configuration from file. If file doesn't exist, creates it with defaults.
         /// If configPath is null, uses default location next to the executable.
@@ -204,6 +218,22 @@ namespace BFD9010.Scanner
             sb.AppendLine("");
             sb.AppendLine("# CorsOrigin: CORS origin(s) to allow API access from (comma-separated for multiple)");
             sb.AppendLine($"CorsOrigin = {CorsOrigin}");
+            sb.AppendLine("");
+            sb.AppendLine("[Scanner]");
+            sb.AppendLine("# ScannerType: Vidar (radiographic film scanner) or OI3D (Ortho Insight 3D desktop 3D model scanner)");
+            sb.AppendLine($"ScannerType = {ScannerType}");
+            sb.AppendLine("");
+            sb.AppendLine("# Ortho Insight 3D settings (only used when ScannerType = OI3D). OI3D must be installed; its GUI must be closed.");
+            sb.AppendLine($"OI3DInstallPath = {OI3DInstallPath}");
+            sb.AppendLine("# OI3DOutputPath: each scan gets a sub-folder with the vendor output and the converted STL/PLY");
+            sb.AppendLine($"OI3DOutputPath = {OI3DOutputPath}");
+            sb.AppendLine("# OI3DDefaultScanType: mod (upper/lower trimmed model), articulated (models in CO), modbaseless");
+            sb.AppendLine($"OI3DDefaultScanType = {OI3DDefaultScanType}");
+            sb.AppendLine($"OI3DLaserExposure = {OI3DLaserExposure}");
+            sb.AppendLine($"OI3DQuality = {OI3DQuality}");
+            sb.AppendLine($"OI3DScanTimeoutMinutes = {OI3DScanTimeoutMinutes}");
+            sb.AppendLine("# OI3DSimulationPly: path of a PLY from an earlier scan; when set, scans are simulated (no hardware)");
+            sb.AppendLine($"OI3DSimulationPly = {OI3DSimulationPly}");
 
             File.WriteAllText(path, sb.ToString());
             Console.WriteLine($"Configuration saved to: {path}");
@@ -282,6 +312,30 @@ namespace BFD9010.Scanner
                         break;
                     case "CorsOrigin":
                         CorsOrigin = value;
+                        break;
+                    case "ScannerType":
+                        ScannerType = value;
+                        break;
+                    case "OI3DInstallPath":
+                        OI3DInstallPath = value;
+                        break;
+                    case "OI3DOutputPath":
+                        OI3DOutputPath = value;
+                        break;
+                    case "OI3DDefaultScanType":
+                        OI3DDefaultScanType = value;
+                        break;
+                    case "OI3DLaserExposure":
+                        OI3DLaserExposure = value;
+                        break;
+                    case "OI3DQuality":
+                        OI3DQuality = int.Parse(value);
+                        break;
+                    case "OI3DScanTimeoutMinutes":
+                        OI3DScanTimeoutMinutes = int.Parse(value);
+                        break;
+                    case "OI3DSimulationPly":
+                        OI3DSimulationPly = value;
                         break;
                     default:
                         Console.WriteLine($"Warning: Unknown config key: {key}");

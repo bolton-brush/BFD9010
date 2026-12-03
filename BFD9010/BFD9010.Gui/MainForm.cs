@@ -19,7 +19,7 @@ namespace BFD9010.Gui
         private Label configLabel = null!;
         private LinkLabel urlLinkLabel = null!;
         private Label apiLabel = null!;
-        private ScannerService? _scannerService;
+        private IScannerStatusSource? _scannerService;
         private bool _statusSubscribed;
 
         public MainForm(string? configPath = null)
@@ -273,7 +273,7 @@ namespace BFD9010.Gui
                 return;
             }
 
-            _scannerService = _serverHost.ScannerService;
+            _scannerService = _serverHost.StatusSource;
             if (_scannerService == null)
             {
                 return;
