@@ -1,0 +1,58 @@
+name: Build and Test
+
+# Builds, tests and packages every branch push and pull request (no GitHub release is created;
+# releases are still made by release.yml from main). The packaged ZIP is uploaded as a workflow artifact.
+on:
+  push:
+    branches-ignore:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-package:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      # The projects target x86, so the test host needs the 32-bit .NET and ASP.NET Core runtimes.
+      - name: Install x86 .NET runtimes for tests
+        shell: pwsh
+        run: |
+          $dir = Join-Path ${env:ProgramFiles(x86)} "dotnet"
+          Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
+          ./dotnet-install.ps1 -Channel 8.0 -Runtime dotnet -Architecture x86 -InstallDir $dir
+          ./dotnet-install.ps1 -Channel 8.0 -Runtime aspnetcore -Architecture x86 -InstallDir $dir
+          "DOTNET_ROOT_X86=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build
+        run: dotnet build BFD9010/BFD9010.sln --configuration Release
+
+      - name: Test
+        run: dotnet test BFD9010/BFD9010.sln --configuration Release --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults
+
+      - name: Package (single-file, self-contained)
+        shell: cmd
+        run: echo.| BFD9010\package.bat
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: bfd9010-${{ github.sha }}
+          path: BFD9010/artifacts/bfd9010.zip
