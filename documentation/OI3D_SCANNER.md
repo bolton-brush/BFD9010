@@ -83,12 +83,13 @@ Returns `503` if the scanner could not be read: it is off, in use, or OI3D is ru
 
 ### `POST /Device/{id}/$scan`
 
-The body is optional. It is a FHIR `Parameters` resource; query parameters `?scanType=…&frame=…` also work.
+The body is optional. It is a FHIR `Parameters` resource; query parameters `?scanType=…&frame=…&format=…` also work.
 
 ```json
 { "resourceType": "Parameters",
   "parameter": [ { "name": "scanType", "valueCode": "mod" },
-                 { "name": "frame",    "valueCode": "upper" } ] }
+                 { "name": "frame",    "valueCode": "upper" },
+                 { "name": "format",   "valueCode": "stl" } ] }
 ```
 
 | scanType | OI3D menu item |
@@ -100,7 +101,14 @@ The body is optional. It is a FHIR `Parameters` resource; query parameters `?sca
 Impression and wax-bite scans are not supported. They need interactive steps such as the door prompt and frame
 preview; if the script asks for one of those, the driver cancels the scan.
 
-`frame` sets the coordinate frame of the returned model:
+`format` selects the file returned in the `Binary`:
+
+* `stl` (default): binary STL, `contentType: model/stl`. Geometry only.
+* `ply`: binary PLY, `contentType: application/ply`. Keeps the per-vertex colour from the scanner.
+
+Both files are always written to the scan folder.
+
+`frame` sets the **coordinate system** (orientation and origin) of the returned model; it is not a file format:
 
 * `scanner` (raw scanner coordinates) is the default for `mod`.
 * `co` is the default for `articulated`.
@@ -108,17 +116,61 @@ preview; if the script asks for one of those, the driver cancels the scan.
   x/z centring match OI3D exactly. The vertical offset used for upper and lower was fitted on one sample (to within
   0.0001 mm); for CO it is exact.
 
-The call is **synchronous**. It returns when the scan is finished, which takes about 2–4 minutes for `mod` and longer
-for `articulated`. Clients need an HTTP timeout of at least `OI3DScanTimeoutMinutes`.
+A scan takes about 2–4 minutes for `mod` and longer for `articulated`. Clients should use the **asynchronous** form
+(next section). Without the `Prefer: respond-async` header the call is **synchronous**: it returns when the scan is
+finished, and the client needs an HTTP timeout of at least `OI3DScanTimeoutMinutes`. The synchronous form has the
+same response shape as the Vidar scanner.
 
-Responses:
+Synchronous responses:
 
 | Status | Body |
 |---|---|
-| 200 | `Bundle` (collection): `Binary` (`contentType: model/stl`, base64 binary STL) + `OperationOutcome` (information: vertices, faces, duration, folder) |
-| 400 | invalid `scanType`/`frame`; the scanner is not started |
+| 200 | `Bundle` (collection): `Binary` (base64 STL or PLY) + `OperationOutcome` (information: summary, then one issue per metadata entry, see below) |
+| 400 | invalid `scanType`/`frame`/`format`; the scanner is not started |
 | 409 | another scan is running, or the scan was cancelled |
 | 500 | scan failed. The OperationOutcome text gives the vendor failure: disk space, camera, scanner not found, no data, missing calibration |
+
+### Asynchronous scan (FHIR async request pattern)
+
+BFD9010 follows the FHIR R5 [asynchronous request pattern](https://hl7.org/fhir/R5/async-bundle.html):
+
+1. **Kick-off**: `POST /Device/{id}/$scan` with header `Prefer: respond-async` and the same body as above.
+   * `202 Accepted`, header `Content-Location: http://localhost:5000/async/{jobId}`, body an informational
+     `OperationOutcome`. The scan is running.
+   * `400` for invalid parameters, `409` if another scan is running. The scanner is not started.
+2. **Poll**: `GET {Content-Location}`.
+   * `202 Accepted` while scanning. Headers `X-Progress` (the vendor status line, for example "Building mesh...")
+     and `Retry-After: 5` (seconds).
+   * `200 OK` when the scan has ended, successfully or not. The body is a `Bundle` of type `batch-response` with one
+     entry:
+     * success: `entry[0].response.status = "200 OK"` and `entry[0].resource` = the same collection Bundle as the
+       synchronous 200 response (`Binary` + `OperationOutcome`);
+     * failure or cancel: `entry[0].response.status = "500 Internal Server Error"` or `"409 Conflict"`, and
+       `entry[0].response.outcome` = the `OperationOutcome` with the reason.
+   * `404` for an unknown or deleted job. The last 20 finished jobs are kept until BFD9010 restarts.
+3. **Cancel**: `DELETE {Content-Location}` returns `202`. A running scan is cancelled (motors and laser stop at once;
+   the turntable is not returned to its start angle). Later polls of that URL return `404`.
+
+`Content-Location`, `X-Progress` and `Retry-After` are exposed through CORS, so a browser client can read them.
+
+### Scan metadata
+
+Scan metadata travels in the model file and in the FHIR response; no other file format is involved.
+
+* **PLY**: one `comment key: value` header line per entry, after the `format` line.
+* **STL**: the 80-byte header holds a short form: `BFD9010 OI3D <scanType> <frame> <scan time UTC> mm SN <serial>`.
+* **FHIR**: the `OperationOutcome` in the result Bundle lists every entry as an informational issue, `key: value`.
+
+| key | value |
+|---|---|
+| `bfd9010_version` | BFD9010 version |
+| `scan_time_utc` | start of the scan, ISO 8601 UTC |
+| `scan_type`, `frame` | as requested (or defaulted) |
+| `units` | `mm` |
+| `laser_exposure`, `quality` | vendor scan settings |
+| `scanner`, `scanner_serial`, `scanner_firmware`, `camera_serial` | scanner identity read from the device ROM |
+| `calibration` | precise calibration timestamp and temperature, and whether it is verified |
+| `simulated` | `true` in simulation mode only |
 
 ### `GET /Device/{id}/$status`
 
@@ -129,9 +181,11 @@ Returns `Parameters` with these values:
 * `lastStatus`: the vendor's status line, for example "Building mesh...";
 * `lastResult`.
 
-BFD9000 can poll this while `$scan` is pending to show progress.
+This describes the scanner, not a job. Clients using the asynchronous form get progress from the job's status URL.
 
 ### `POST /Device/{id}/$cancel`
+
+Cancels whatever scan is running, for clients of the synchronous form. Async clients use `DELETE` on the status URL.
 
 * `202`: cancel sent. The scanner stops motors and laser at once. **The turntable is not returned to its start
   angle**; turn it back by hand or run another scan. `$scan` then returns 409.
@@ -145,10 +199,12 @@ BFD9000 can poll this while `$scan` is pending to show progress.
 
 The frontend reads `Binary` → `File`. To accept OI3D models it needs the following changes:
 
-1. Map `model/stl` to a `.stl` file in `binaryToFile`; today it only maps `image/png`. Skip image resizing for STL.
-2. Send `scanType` (and optionally `frame`) in the `$scan` body. Use `frame = upper` / `lower` / `co` when the model
-   should be stored in the same frame as OI3D files.
-3. Use a long request timeout. Optionally poll `$status` for progress and offer `$cancel`.
+1. Map `model/stl` to `.stl` (and `application/ply` to `.ply` if PLY is used) in `binaryToFile`; today it only maps
+   `image/png`. Skip image resizing for models.
+2. Send `scanType` (and optionally `frame`, `format`) in the `$scan` body. Use `frame = upper` / `lower` / `co` when
+   the model should be stored in the same orientation as OI3D's own models.
+3. Use the asynchronous form: send `Prefer: respond-async`, poll the `Content-Location` URL (honour `Retry-After`,
+   show `X-Progress`), take the result from `entry[0]` of the `batch-response` Bundle, and offer cancel with `DELETE`.
 4. The backend already accepts STL uploads.
 
 The device ID (`SCANNER_DEVICE_ID`) and base URL (`SCANNER_API_BASE`, `http://localhost:5000`) do not change. CORS is
@@ -167,7 +223,9 @@ dotnet test BFD9010\BFD9010.sln
 * PLY parsing and conversion, STL layout and the OI3D frames;
 * parameter parsing and the config keys;
 * the full pipe protocol against `SimulatedScriptLauncher`: success, vendor failure code, cancel, and a script that
-  exits without `Terminate`.
+  exits without `Terminate`;
+* metadata in the PLY/STL headers, and the async job lifecycle (completion Bundle, one scan at a time, cancel by
+  delete).
 
 ### API test in simulation mode (no hardware)
 
@@ -180,6 +238,9 @@ BFD9010\tools\Test-OI3DApi.ps1                       # read-only checks
 BFD9010\tools\Test-OI3DApi.ps1 -RunScan -Frame upper  # simulated scan, saves the STL
 BFD9010\tools\Test-OI3DApi.ps1 -RunScan -TestBusy
 BFD9010\tools\Test-OI3DApi.ps1 -RunScan -TestCancel -CancelAfterSeconds 2
+BFD9010\tools\Test-OI3DApi.ps1 -RunScan -Async -Format ply           # async pattern, PLY with metadata comments
+BFD9010\tools\Test-OI3DApi.ps1 -RunScan -Async -TestBusy
+BFD9010\tools\Test-OI3DApi.ps1 -RunScan -Async -TestCancel -CancelAfterSeconds 2
 ```
 
 ### API test with the scanner (lab PC)
@@ -192,12 +253,12 @@ Clear `OI3DSimulationPly`, close OI3D, then work through this list:
    `-RunScan` moves the table and arm and turns on the laser.
 3. Run `Test-OI3DApi.ps1 -RunScan -ScanType mod -Frame upper`. Open the saved STL and compare it with the same model
    scanned and saved in OI3D.
-4. Run `Test-OI3DApi.ps1 -RunScan -ScanType articulated`.
+4. Run `Test-OI3DApi.ps1 -RunScan -Async -ScanType articulated -Format ply`.
 5. Optionally run `Test-OI3DApi.ps1 -RunScan -TestCancel -CancelAfterSeconds 5`. Return the turntable afterwards.
 
 ## Known limitations
 
 * One scan at a time, and only while OI3D is closed.
-* The `.oi3d` patient archive is not written yet. The STL/PLY and the vendor output are kept in the scan folder.
+* No `.oi3d` file is written. By design, everything a client needs is in the PLY/STL header or the FHIR response.
 * After a cancel, the turntable stays at its last angle.
 * The upper/lower vertical offset is fitted on one sample (see `frame` above).

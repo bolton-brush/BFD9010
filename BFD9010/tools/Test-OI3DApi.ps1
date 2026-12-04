@@ -10,6 +10,9 @@
     -RunScan        POST $scan with the given scanType/frame, checks the Bundle and saves the STL
     -TestCancel     with -RunScan: sends $cancel -CancelAfterSeconds after the scan starts, expects 409 "cancelled"
     -TestBusy       with -RunScan: sends a second $scan while the first runs, expects 409
+    -Async          with -RunScan: uses the FHIR async request pattern (Prefer: respond-async, 202 + Content-Location,
+                    poll until 200 batch-response). With -TestCancel the scan is cancelled by DELETE on the status URL.
+    -Format         stl (default) or ply (PLY with colours and metadata header comments)
 
   In simulation mode (OI3DSimulationPly set in scan_config.ini) -RunScan never touches the hardware.
   With real hardware, -RunScan moves the turntable and arm and turns on the laser: confirm the scanner is
@@ -19,6 +22,8 @@
   .\Test-OI3DApi.ps1                                   # read-only checks
   .\Test-OI3DApi.ps1 -RunScan -ScanType mod -Frame upper
   .\Test-OI3DApi.ps1 -RunScan -TestCancel -CancelAfterSeconds 5
+  .\Test-OI3DApi.ps1 -RunScan -Async -Format ply
+  .\Test-OI3DApi.ps1 -RunScan -Async -TestCancel -CancelAfterSeconds 5
 #>
 param(
     [string]$BaseUrl = "http://localhost:5000",
@@ -29,6 +34,8 @@ param(
     [switch]$TestCancel,
     [int]$CancelAfterSeconds = 5,
     [switch]$TestBusy,
+    [switch]$Async,
+    [ValidateSet("stl", "ply")][string]$Format = "stl",
     [string]$OutDir = (Join-Path $PSScriptRoot ("api_test_" + (Get-Date -Format "yyyyMMdd-HHmmss")))
 )
 
@@ -43,21 +50,22 @@ function Log([string]$text) {
     Add-Content -Path $log -Value $line
 }
 
-function Invoke-Fhir([string]$Method, [string]$Path, [string]$Body = $null, [int]$TimeoutSec = 1800) {
-    $uri = "$BaseUrl$Path"
-    $p = @{ Uri = $uri; Method = $Method; TimeoutSec = $TimeoutSec; UseBasicParsing = $true
-            Headers = @{ Accept = "application/fhir+json" } }
+function Invoke-Fhir([string]$Method, [string]$Path, [string]$Body = $null, [int]$TimeoutSec = 1800, [hashtable]$Headers = @{}) {
+    $uri = if ($Path -match '^https?://') { $Path } else { "$BaseUrl$Path" }
+    $h = @{ Accept = "application/fhir+json" } + $Headers
+    $p = @{ Uri = $uri; Method = $Method; TimeoutSec = $TimeoutSec; UseBasicParsing = $true; Headers = $h }
     if ($Body) { $p.Body = $Body; $p.ContentType = "application/fhir+json" }
     try {
         $r = Invoke-WebRequest @p
-        return [pscustomobject]@{ Status = [int]$r.StatusCode; Json = ($r.Content | ConvertFrom-Json); Raw = $r.Content }
+        $json = $null; try { $json = $r.Content | ConvertFrom-Json } catch { }
+        return [pscustomobject]@{ Status = [int]$r.StatusCode; Json = $json; Raw = $r.Content; Headers = $r.Headers }
     } catch {
         # Windows PowerShell 5.1 (WebException) and PowerShell 7 (HttpResponseException) both put the body in ErrorDetails
         $resp = $_.Exception.Response
         if ($null -eq $resp) { throw }
         $content = $_.ErrorDetails.Message
         $json = $null; try { $json = $content | ConvertFrom-Json } catch { }
-        return [pscustomobject]@{ Status = [int]$resp.StatusCode; Json = $json; Raw = $content }
+        return [pscustomobject]@{ Status = [int]$resp.StatusCode; Json = $json; Raw = $content; Headers = @{} }
     }
 }
 
@@ -76,9 +84,34 @@ function Outcome-Text($json) {
     return ""
 }
 
+function Get-Header($headers, [string]$name) {
+    if ($null -eq $headers) { return $null }
+    $v = $headers[$name]
+    if ($v -is [array]) { $v = $v[0] }
+    return $v
+}
+
+function Save-Model($binary, [string]$label) {
+    $bytes = [Convert]::FromBase64String($binary.data)
+    $ext = if ($binary.contentType -eq "application/ply") { "ply" } else { "stl" }
+    $file = Join-Path $OutDir ("scan_{0}.{1}" -f $label, $ext)
+    [IO.File]::WriteAllBytes($file, $bytes)
+    if ($ext -eq "stl") {
+        $faces = [BitConverter]::ToUInt32($bytes, 80)
+        Check "STL size matches its face count" ($bytes.Length -eq 84 + 50 * $faces) "$faces faces, $($bytes.Length) bytes -> $file"
+        Log ("  STL header: " + [Text.Encoding]::ASCII.GetString($bytes, 0, 80).TrimEnd([char]0))
+    } else {
+        $text = [Text.Encoding]::ASCII.GetString($bytes, 0, [Math]::Min(4096, $bytes.Length))
+        $header = $text.Substring(0, [Math]::Max(0, $text.IndexOf("end_header")))
+        Check "PLY header has scan metadata comments" ($header -match "comment scan_type: ") "-> $file"
+        ($header -split "`n" | Where-Object { $_ -like "comment *" }) | ForEach-Object { Log "  $_" }
+    }
+}
+
 function Scan-Body([string]$type, [string]$frame) {
     $params = @(@{ name = "scanType"; valueCode = $type })
     if ($frame) { $params += @{ name = "frame"; valueCode = $frame } }
+    $params += @{ name = "format"; valueCode = $Format }
     return (@{ resourceType = "Parameters"; parameter = $params } | ConvertTo-Json -Depth 5)
 }
 
@@ -110,7 +143,7 @@ $cancelIdle = Invoke-Fhir POST "/Device/$DeviceId/`$cancel" -TimeoutSec 30
 Check "POST `$cancel with no scan running returns 409" ($cancelIdle.Status -eq 409) ""
 
 # ---- scan -------------------------------------------------------------------------------------------
-if ($RunScan) {
+if ($RunScan -and -not $Async) {
     Log "Starting scan: scanType=$ScanType frame=$(if ($Frame) { $Frame } else { '(default)' })"
     $body = Scan-Body $ScanType $Frame
     $job = Start-Job -ScriptBlock {
@@ -157,14 +190,53 @@ if ($RunScan) {
         Check "`$scan returns 200" ($res.Status -eq 200) "status $($res.Status): $(Outcome-Text $json)"
         if ($res.Status -eq 200) {
             $bin = $json.entry | Where-Object { $_.resource.resourceType -eq "Binary" } | Select-Object -First 1
-            Check "Bundle has Binary model/stl" ($null -ne $bin -and $bin.resource.contentType -eq "model/stl") ""
-            if ($bin) {
-                $bytes = [Convert]::FromBase64String($bin.resource.data)
-                $stl = Join-Path $OutDir ("scan_{0}.stl" -f $ScanType)
-                [IO.File]::WriteAllBytes($stl, $bytes)
-                $faces = [BitConverter]::ToUInt32($bytes, 80)
-                Check "STL size matches its face count" ($bytes.Length -eq 84 + 50 * $faces) "$faces faces, $($bytes.Length) bytes -> $stl"
+            $expectedType = if ($Format -eq "ply") { "application/ply" } else { "model/stl" }
+            Check "Bundle has Binary $expectedType" ($null -ne $bin -and $bin.resource.contentType -eq $expectedType) ""
+            if ($bin) { Save-Model $bin.resource $ScanType }
+        }
+    }
+}
+
+if ($RunScan -and $Async) {
+    Log "Starting async scan: scanType=$ScanType frame=$(if ($Frame) { $Frame } else { '(default)' }) format=$Format"
+    $kick = Invoke-Fhir POST "/Device/$DeviceId/`$scan" (Scan-Body $ScanType $Frame) -TimeoutSec 30 -Headers @{ Prefer = "respond-async" }
+    $statusUrl = Get-Header $kick.Headers "Content-Location"
+    Check "Kick-off returns 202 with Content-Location" ($kick.Status -eq 202 -and $statusUrl) "status $($kick.Status), $statusUrl"
+    if ($kick.Status -eq 202 -and $statusUrl) {
+        if ($TestBusy) {
+            $busy = Invoke-Fhir POST "/Device/$DeviceId/`$scan" (Scan-Body $ScanType $Frame) -TimeoutSec 30 -Headers @{ Prefer = "respond-async" }
+            Check "Second async kick-off while scanning returns 409" ($busy.Status -eq 409) (Outcome-Text $busy.Json)
+        }
+        $started = Get-Date
+        $saw202 = $false
+        while ($true) {
+            if ($TestCancel -and ((Get-Date) - $started).TotalSeconds -ge $CancelAfterSeconds) {
+                $del = Invoke-Fhir DELETE $statusUrl -TimeoutSec 30
+                Check "DELETE status URL returns 202" ($del.Status -eq 202) (Outcome-Text $del.Json)
+                Start-Sleep -Seconds 1
+                $after = Invoke-Fhir GET $statusUrl -TimeoutSec 30
+                Check "Status URL returns 404 after DELETE" ($after.Status -eq 404) ""
+                break
             }
+            $poll = Invoke-Fhir GET $statusUrl -TimeoutSec 30
+            if ($poll.Status -eq 202) {
+                $saw202 = $true
+                $retry = Get-Header $poll.Headers "Retry-After"
+                Log ("  202 X-Progress: {0} (Retry-After {1})" -f (Get-Header $poll.Headers "X-Progress"), $retry)
+                Start-Sleep -Seconds ([Math]::Min(5, [Math]::Max(1, [int]("0" + $retry))))
+                continue
+            }
+            Check "Poll returned 202 while scanning" $saw202 ""
+            Check "Completed poll returns 200 batch-response" ($poll.Status -eq 200 -and $poll.Json.type -eq "batch-response") "status $($poll.Status)"
+            Set-Content -Path (Join-Path $OutDir "async_response.json") -Value ($poll.Raw -replace '"data":\s*"[^"]{200,}"', '"data": "<base64 omitted>"')
+            $entry = $poll.Json.entry[0]
+            Check "Scan outcome is 200 OK" ($entry.response.status -like "200*") "$($entry.response.status) $(Outcome-Text $entry.response.outcome)"
+            if ($entry.resource) {
+                $bin = $entry.resource.entry | Where-Object { $_.resource.resourceType -eq "Binary" } | Select-Object -First 1
+                if ($bin) { Save-Model $bin.resource "$ScanType-async" }
+                (Outcome-Text $entry.resource) | ForEach-Object { Log "  $_" }
+            }
+            break
         }
     }
 }

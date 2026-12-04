@@ -176,7 +176,8 @@ async Task StartFhirApiServerAsync(string? configPath)
         Console.WriteLine("  POST /Device/{id}/$scan   - Perform scan");
         if (FhirServerConfiguration.IsOI3D(config))
         {
-            Console.WriteLine("       (OI3D parameters: scanType = mod | articulated | modbaseless, frame = scanner | upper | lower | co)");
+            Console.WriteLine("       (OI3D parameters: scanType = mod | articulated | modbaseless, frame = scanner | upper | lower | co, format = stl | ply)");
+            Console.WriteLine("       (header Prefer: respond-async -> 202 + Content-Location; GET it for the result, DELETE it to cancel)");
             Console.WriteLine("  GET  /Device/{id}/$status - Scan progress");
             Console.WriteLine("  POST /Device/{id}/$cancel - Cancel the running scan");
         }

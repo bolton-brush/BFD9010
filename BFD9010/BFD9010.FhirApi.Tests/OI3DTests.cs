@@ -1,5 +1,7 @@
 using System.Text;
 using BFD9010.FhirApi;
+using BFD9010.FhirApi.Services;
+using Microsoft.Extensions.Logging.Abstractions;
 using BFD9010.Scanner.OI3D;
 using Hl7.Fhir.Model;
 
@@ -341,5 +343,126 @@ public class OI3DTests : IDisposable
         Assert.Equal(0, s.FailureCode);
         Assert.Contains("Status The scan has completed.", s.Messages);
         Assert.True(File.Exists(Path.Combine(work, "S.ply")));
+    }
+
+    // ---------------------------------------------------------------- metadata in the model files
+
+    [Fact]
+    public void PlyMesh_ToPly_AddsMetadataComments()
+    {
+        PlyMesh mesh = PlyMesh.Parse(Tetrahedron());
+        byte[] ply = mesh.ToPly(new[]
+        {
+            new KeyValuePair<string, string>("scanner_serial", "ABC123"),
+            new KeyValuePair<string, string>("note", "line1\nline2"),
+        });
+
+        string header = Encoding.ASCII.GetString(ply, 0, ply.Length).Split("end_header\n")[0];
+        string[] lines = header.Split('\n');
+        Assert.Equal("ply", lines[0]);
+        Assert.StartsWith("format binary_little_endian", lines[1]);
+        Assert.Equal("comment scanner_serial: ABC123", lines[2]);
+        Assert.Equal("comment note: line1_line2", lines[3]);    // no newline can break the header
+
+        PlyMesh reread = PlyMesh.Parse(ply);
+        Assert.Equal(mesh.VertexCount, reread.VertexCount);
+        Assert.Equal(mesh.X, reread.X);
+        Assert.Equal(mesh.Faces, reread.Faces);
+    }
+
+    [Fact]
+    public void BuildScanRequest_ParsesFormat()
+    {
+        var options = new OI3DOptions();
+        Assert.Equal(OI3DOutputFormat.Stl, OI3DEndpoints.BuildScanRequest(null, null, options).Format);
+        Assert.Equal(OI3DOutputFormat.Ply, OI3DEndpoints.BuildScanRequest(null, null, options, "ply").Format);
+        Assert.Throws<ArgumentException>(() => OI3DEndpoints.BuildScanRequest(null, null, options, "obj"));
+        Assert.Equal("application/ply", OI3DOutputFormat.Ply.ContentType());
+        Assert.Equal("model/stl", OI3DOutputFormat.Stl.ContentType());
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task SimulatedScan_WritesMetadataIntoPlyAndStlHeaders()
+    {
+        var (scanner, _) = SimulatedScanner();
+        var request = new OI3DScanRequest { ScanType = OI3DScanType.Mod, Frame = OI3DFrame.Lower, Format = OI3DOutputFormat.Ply };
+        request.Metadata.Add(new KeyValuePair<string, string>("scanner_serial", "SN42"));
+
+        OI3DScanResult r = await scanner.ScanAsync(request);
+
+        Assert.True(r.Success, r.Error);
+        Assert.Same(r.Ply, r.Model);
+        string plyHeader = Encoding.ASCII.GetString(r.Ply!).Split("end_header")[0];
+        Assert.Contains("comment scan_type: mod", plyHeader);
+        Assert.Contains("comment frame: lower", plyHeader);
+        Assert.Contains("comment units: mm", plyHeader);
+        Assert.Contains("comment scanner_serial: SN42", plyHeader);
+        Assert.Contains("comment simulated: true", plyHeader);
+
+        string stlHeader = Encoding.ASCII.GetString(r.Stl!, 0, 80).TrimEnd('\0');
+        Assert.StartsWith("BFD9010 OI3D mod lower ", stlHeader);
+        Assert.EndsWith("SN SN42", stlHeader);
+        Assert.Equal(File.ReadAllBytes(r.PlyPath!), r.Ply);
+    }
+
+    // ---------------------------------------------------------------- FHIR async pattern (service + completion bundle)
+
+    private OI3DScannerService SimulatedService()
+    {
+        var options = new OI3DOptions
+        {
+            OutputPath = Path.Combine(_dir, "svc"),
+            SimulationPlyPath = WriteTetrahedron(),
+            ScanTimeout = TimeSpan.FromMinutes(2),
+        };
+        return new OI3DScannerService(NullLogger<OI3DScannerService>.Instance, options);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AsyncJob_CompletesWithBatchResponseBundle()
+    {
+        OI3DScannerService service = SimulatedService();
+        OI3DScanJob? job = service.StartJob(new OI3DScanRequest { Format = OI3DOutputFormat.Ply });
+        Assert.NotNull(job);
+        Assert.Null(service.StartJob(new OI3DScanRequest()));          // one scan at a time
+        Assert.Same(job, service.GetJob(job!.Id));
+
+        OI3DScanResult result = await job.Task!;
+        Assert.True(result.Success, result.Error);
+        Assert.True(job.IsCompleted);
+
+        Bundle completion = OI3DEndpoints.BuildAsyncCompletion(job);
+        Assert.Equal(Bundle.BundleType.BatchResponse, completion.Type);
+        Assert.Equal("200 OK", completion.Entry[0].Response.Status);
+        var inner = Assert.IsType<Bundle>(completion.Entry[0].Resource);
+        var binary = Assert.IsType<Binary>(inner.Entry[0].Resource);
+        Assert.Equal("application/ply", binary.ContentType);
+        Assert.Equal(result.Ply, binary.Data);
+        var info = Assert.IsType<OperationOutcome>(inner.Entry[1].Resource);
+        Assert.Contains(info.Issue, i => i.Details.Text == "scanner_serial: SIMULATED");
+
+        OI3DScanJob? next = service.StartJob(new OI3DScanRequest());     // lock released after the job
+        Assert.NotNull(next);
+        Assert.True((await next!.Task!).Success);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AsyncJob_DeleteCancelsRunningScan()
+    {
+        OI3DScannerService service = SimulatedService();
+        OI3DScanJob job = service.StartJob(new OI3DScanRequest())!;
+        for (int i = 0; i < 100 && service.LastStatusText == null; i++) await System.Threading.Tasks.Task.Delay(100);
+        Assert.True(service.IsScanning);
+
+        Assert.True(service.DeleteJob(job.Id));
+        Assert.Null(service.GetJob(job.Id));                           // later polls get 404
+        Assert.False(service.DeleteJob(job.Id));
+
+        OI3DScanResult result = await job.Task!;
+        Assert.True(result.Cancelled);
+        Bundle completion = OI3DEndpoints.BuildAsyncCompletion(job);
+        Assert.Equal("409 Conflict", completion.Entry[0].Response.Status);
+        Assert.IsType<OperationOutcome>(completion.Entry[0].Response.Outcome);
+        Assert.Null(completion.Entry[0].Resource);
     }
 }

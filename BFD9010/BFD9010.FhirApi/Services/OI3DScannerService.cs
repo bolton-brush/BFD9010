@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using BFD9010.Scanner.OI3D;
 using Microsoft.Extensions.Logging;
 
@@ -64,13 +65,55 @@ public class OI3DScannerService : IScannerStatusSource
         }
     }
 
-    /// <summary>Runs one scan. Returns null if another scan is already running.</summary>
+    /// <summary>Runs one scan and waits for it. Returns null if another scan is already running.</summary>
     public async Task<OI3DScanResult?> ScanAsync(OI3DScanRequest request)
     {
         if (!await _scanLock.WaitAsync(0)) return null;
+        return await RunLockedAsync(request);
+    }
+
+    // ---- asynchronous scans (FHIR async request pattern) ----
+
+    private const int MaxJobs = 20;
+    private readonly ConcurrentDictionary<string, OI3DScanJob> _jobs = new();
+
+    /// <summary>Starts a scan in the background. Returns null if another scan is already running.</summary>
+    public OI3DScanJob? StartJob(OI3DScanRequest request)
+    {
+        if (!_scanLock.Wait(0)) return null;
+        var job = new OI3DScanJob(Guid.NewGuid().ToString("N"), request);
+        _jobs[job.Id] = job;
+        PruneJobs();
+        job.Task = Task.Run(() => RunLockedAsync(request));
+        return job;
+    }
+
+    /// <summary>Returns the job, or null if it does not exist or was deleted.</summary>
+    public OI3DScanJob? GetJob(string id) => _jobs.TryGetValue(id, out OI3DScanJob? job) ? job : null;
+
+    /// <summary>Deletes a job; a running scan is cancelled. Returns false if the job does not exist.</summary>
+    public bool DeleteJob(string id)
+    {
+        if (!_jobs.TryRemove(id, out OI3DScanJob? job)) return false;
+        if (!job.IsCompleted) RequestCancel();
+        return true;
+    }
+
+    private void PruneJobs()
+    {
+        foreach (OI3DScanJob old in _jobs.Values.Where(j => j.IsCompleted).OrderBy(j => j.Created).SkipLast(MaxJobs - 1).ToList())
+        {
+            _jobs.TryRemove(old.Id, out _);
+        }
+    }
+
+    /// <summary>Runs a scan; the caller must hold _scanLock, which is released here.</summary>
+    private async Task<OI3DScanResult> RunLockedAsync(OI3DScanRequest request)
+    {
         try
         {
             if (!IsInitialized) await InitializeAsync();
+            AddDeviceMetadata(request);
             _currentScan = new CancellationTokenSource();
             ScanStartedAt = DateTime.Now;
             CurrentScanType = request.ScanType;
@@ -114,9 +157,38 @@ public class OI3DScannerService : IScannerStatusSource
         return true;
     }
 
+    // Scanner identity and calibration go into the PLY/STL headers, so the model file itself says where it came from.
+    private void AddDeviceMetadata(OI3DScanRequest request)
+    {
+        if (DeviceInfo is not OI3DDeviceInfo d || request.Metadata.Any(kv => kv.Key == "scanner_serial")) return;
+        request.Metadata.Add(new("scanner", "Ortho Insight 3D (MotionView)"));
+        request.Metadata.Add(new("scanner_serial", d.SerialNumber));
+        request.Metadata.Add(new("scanner_firmware", d.MainboardFirmware));
+        request.Metadata.Add(new("camera_serial", d.CameraSerial));
+        request.Metadata.Add(new("calibration", d.HasPreciseCalibration
+            ? $"{d.PreciseCalibrationTimestamp} ({d.PreciseCalibrationTemperature} C), verified={(d.CalibrationVerified ? "yes" : "no")}"
+            : "missing"));
+    }
+
     private void UpdateStatus(ScannerStatus status, string? details)
     {
         lock (_statusLock) _currentStatus = status;
         StatusChanged?.Invoke(status, details);
     }
+}
+
+/// <summary>A scan started with the FHIR async pattern (Prefer: respond-async).</summary>
+public sealed class OI3DScanJob
+{
+    public OI3DScanJob(string id, OI3DScanRequest request)
+    {
+        Id = id;
+        Request = request;
+    }
+
+    public string Id { get; }
+    public OI3DScanRequest Request { get; }
+    public DateTime Created { get; } = DateTime.Now;
+    public Task<OI3DScanResult>? Task { get; internal set; }
+    public bool IsCompleted => Task?.IsCompleted == true;
 }

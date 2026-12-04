@@ -57,18 +57,23 @@ public static class FhirServerConfiguration
                 {
                     policy.AllowAnyOrigin()
                           .AllowAnyMethod()
-                          .AllowAnyHeader();
+                          .AllowAnyHeader()
+                          .WithExposedHeaders(AsyncHeaders);
                 }
                 else
                 {
                     // In production, use configured origins
                     policy.WithOrigins(allowedOrigins)
                           .AllowAnyMethod()
-                          .AllowAnyHeader();
+                          .AllowAnyHeader()
+                          .WithExposedHeaders(AsyncHeaders);
                 }
             });
         });
     }
+
+    // Response headers of the FHIR async request pattern that browser clients (BFD9000) must be able to read.
+    private static readonly string[] AsyncHeaders = { "Content-Location", "X-Progress", "Retry-After" };
 
     /// <summary>
     /// Configure the HTTP request pipeline and register FHIR endpoints

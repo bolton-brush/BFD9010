@@ -24,6 +24,15 @@ public enum OI3DFrame
     CO,
 }
 
+/// <summary>File format of the model returned by the API.</summary>
+public enum OI3DOutputFormat
+{
+    /// <summary>Binary STL (geometry only; scan metadata in the 80-byte header, abbreviated).</summary>
+    Stl,
+    /// <summary>Binary PLY with per-vertex colour; scan metadata as "comment" lines in the header.</summary>
+    Ply,
+}
+
 public static class OI3DScanTypeExtensions
 {
     public static string ToScriptName(this OI3DScanType type) => type switch
@@ -57,6 +66,22 @@ public static class OI3DScanTypeExtensions
             default: frame = OI3DFrame.Scanner; return false;
         }
     }
+
+    public static bool TryParseFormat(string? value, out OI3DOutputFormat format)
+    {
+        switch ((value ?? string.Empty).Trim().ToLowerInvariant())
+        {
+            case "stl":
+            case "model/stl": format = OI3DOutputFormat.Stl; return true;
+            case "ply":
+            case "application/ply": format = OI3DOutputFormat.Ply; return true;
+            default: format = OI3DOutputFormat.Stl; return false;
+        }
+    }
+
+    /// <summary>MIME type used for the FHIR Binary.contentType.</summary>
+    public static string ContentType(this OI3DOutputFormat format) =>
+        format == OI3DOutputFormat.Ply ? "application/ply" : "model/stl";
 
     /// <summary>Default output frame: CO frame for articulated scans, scanner frame otherwise.</summary>
     public static OI3DFrame DefaultFrame(this OI3DScanType type) =>
