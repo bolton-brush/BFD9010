@@ -9,6 +9,10 @@ public sealed class OI3DScanRequest
     public OI3DScanType ScanType { get; set; } = OI3DScanType.Mod;
     /// <summary>Output frame; null = default for the scan type.</summary>
     public OI3DFrame? Frame { get; set; }
+    /// <summary>Format of the model returned to the client. Both STL and PLY are always written to the scan folder.</summary>
+    public OI3DOutputFormat Format { get; set; } = OI3DOutputFormat.Stl;
+    /// <summary>Extra metadata (scanner identity, calibration) written into the PLY header comments.</summary>
+    public List<KeyValuePair<string, string>> Metadata { get; } = new();
 }
 
 public sealed class OI3DScanResult
@@ -23,6 +27,12 @@ public sealed class OI3DScanResult
     public string? PlyPath { get; set; }
     public string? StlPath { get; set; }
     public byte[]? Stl { get; set; }
+    public byte[]? Ply { get; set; }
+    public OI3DOutputFormat Format { get; set; }
+    /// <summary>Scan metadata as written into the PLY header (also returned to FHIR clients).</summary>
+    public List<KeyValuePair<string, string>> Metadata { get; } = new();
+    /// <summary>The model in the requested format.</summary>
+    public byte[]? Model => Format == OI3DOutputFormat.Ply ? Ply : Stl;
     public int Vertices { get; set; }
     public int Faces { get; set; }
     public TimeSpan Duration { get; set; }
@@ -79,7 +89,7 @@ public sealed class OI3DScanner
         OI3DFrame frame = request.Frame ?? request.ScanType.DefaultFrame();
         string root = OI3DOptions.ExpandPath(_options.OutputPath);
         string folder = Path.Combine(root, $"{started:yyyyMMdd-HHmmss}_{request.ScanType.ToScriptName()}");
-        var result = new OI3DScanResult { Folder = folder, ScanType = request.ScanType, Frame = frame };
+        var result = new OI3DScanResult { Folder = folder, ScanType = request.ScanType, Frame = frame, Format = request.Format };
 
         if (!_options.IsSimulation)
         {
@@ -130,8 +140,21 @@ public sealed class OI3DScanner
         string baseName = Path.Combine(folder, $"scan_{request.ScanType.ToScriptName()}_{frame.ToString().ToLowerInvariant()}");
         result.PlyPath = baseName + ".ply";
         result.StlPath = baseName + ".stl";
-        await File.WriteAllBytesAsync(result.PlyPath, mesh.ToPly(), CancellationToken.None);
-        result.Stl = mesh.ToBinaryStl($"BFD9010 OI3D {request.ScanType.ToScriptName()} {frame}");
+        string scanTime = started.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        result.Metadata.Add(new("bfd9010_version", typeof(OI3DScanner).Assembly.GetName().Version?.ToString() ?? "unknown"));
+        result.Metadata.Add(new("scan_time_utc", scanTime));
+        result.Metadata.Add(new("scan_type", request.ScanType.ToScriptName()));
+        result.Metadata.Add(new("frame", frame.ToString().ToLowerInvariant()));
+        result.Metadata.Add(new("units", "mm"));
+        result.Metadata.Add(new("laser_exposure", _options.LaserExposure));
+        result.Metadata.Add(new("quality", _options.Quality.ToString(CultureInfo.InvariantCulture)));
+        if (_options.IsSimulation) result.Metadata.Add(new("simulated", "true"));
+        result.Metadata.AddRange(request.Metadata);
+
+        result.Ply = mesh.ToPly(result.Metadata);
+        await File.WriteAllBytesAsync(result.PlyPath, result.Ply, CancellationToken.None);
+        string serial = request.Metadata.FirstOrDefault(kv => kv.Key == "scanner_serial").Value ?? "";
+        result.Stl = mesh.ToBinaryStl($"BFD9010 OI3D {request.ScanType.ToScriptName()} {frame.ToString().ToLowerInvariant()} {scanTime} mm SN {serial}");
         await File.WriteAllBytesAsync(result.StlPath, result.Stl, CancellationToken.None);
         result.Vertices = mesh.VertexCount;
         result.Faces = mesh.FaceCount;

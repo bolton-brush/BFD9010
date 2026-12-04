@@ -128,11 +128,29 @@ public sealed class PlyMesh
         }
     }
 
-    /// <summary>Writes the PLY with the current coordinates; colours, header and faces are kept byte-for-byte.</summary>
-    public byte[] ToPly()
+    /// <summary>
+    /// Writes the PLY with the current coordinates; colours, faces and the original header are kept byte-for-byte.
+    /// Each metadata entry is added as a "comment key: value" header line after the format line.
+    /// </summary>
+    public byte[] ToPly(IEnumerable<KeyValuePair<string, string>>? metadata = null)
     {
-        byte[] output = (byte[])_raw.Clone();
-        int p = _headerLength;
+        byte[] header = _raw.AsSpan(0, _headerLength).ToArray();
+        var comments = new StringBuilder();
+        foreach (KeyValuePair<string, string> kv in metadata ?? Array.Empty<KeyValuePair<string, string>>())
+        {
+            comments.Append("comment ").Append(CommentText(kv.Key)).Append(": ").Append(CommentText(kv.Value)).Append('\n');
+        }
+        if (comments.Length > 0)
+        {
+            int formatEnd = Array.IndexOf(header, (byte)'\n', Array.IndexOf(header, (byte)'\n') + 1) + 1;   // after "ply" and "format ..."
+            byte[] extra = Encoding.ASCII.GetBytes(comments.ToString());
+            header = header.Take(formatEnd).Concat(extra).Concat(header.Skip(formatEnd)).ToArray();
+        }
+
+        byte[] output = new byte[header.Length + _raw.Length - _headerLength];
+        header.CopyTo(output, 0);
+        _raw.AsSpan(_headerLength).CopyTo(output.AsSpan(header.Length));
+        int p = header.Length;
         for (int i = 0; i < VertexCount; i++)
         {
             BitConverter.TryWriteBytes(output.AsSpan(p + _xOffset, 4), X[i]);
@@ -141,6 +159,14 @@ public sealed class PlyMesh
             p += _stride;
         }
         return output;
+    }
+
+    // PLY header lines are ASCII and end at the newline: keep printable ASCII only.
+    private static string CommentText(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        foreach (char ch in text) sb.Append(ch >= 0x20 && ch < 0x7F ? ch : '_');
+        return sb.ToString().Trim();
     }
 
     /// <summary>Binary STL (geometry only; per-vertex colours are dropped).</summary>
