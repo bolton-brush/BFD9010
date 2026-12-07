@@ -14,6 +14,10 @@
                     poll until 200 batch-response). With -TestCancel the scan is cancelled by DELETE on the status URL.
     -Format         stl (default) or ply (PLY with colours and metadata header comments)
 
+  Works in Windows PowerShell 5.1 and PowerShell 7. On PCs whose policy only allows signed scripts (the script
+  is refused even with -ExecutionPolicy Bypass), use the step-by-step commands in documentation/OI3D_SCANNER.md
+  ("Manual API checks") instead.
+
   In simulation mode (OI3DSimulationPly set in scan_config.ini) -RunScan never touches the hardware.
   With real hardware, -RunScan moves the turntable and arm and turns on the laser: confirm the scanner is
   ready (model on the table, door closed, OI3D application closed) before running it.
@@ -50,6 +54,12 @@ function Log([string]$text) {
     Add-Content -Path $log -Value $line
 }
 
+# Windows PowerShell 5.1 returns the body of a non-"text" content type such as application/fhir+json as byte[].
+function Get-Text($content) {
+    if ($content -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($content) }
+    return [string]$content
+}
+
 function Invoke-Fhir([string]$Method, [string]$Path, [string]$Body = $null, [int]$TimeoutSec = 1800, [hashtable]$Headers = @{}) {
     $uri = if ($Path -match '^https?://') { $Path } else { "$BaseUrl$Path" }
     $h = @{ Accept = "application/fhir+json" } + $Headers
@@ -57,8 +67,9 @@ function Invoke-Fhir([string]$Method, [string]$Path, [string]$Body = $null, [int
     if ($Body) { $p.Body = $Body; $p.ContentType = "application/fhir+json" }
     try {
         $r = Invoke-WebRequest @p
-        $json = $null; try { $json = $r.Content | ConvertFrom-Json } catch { }
-        return [pscustomobject]@{ Status = [int]$r.StatusCode; Json = $json; Raw = $r.Content; Headers = $r.Headers }
+        $text = Get-Text $r.Content
+        $json = $null; try { $json = $text | ConvertFrom-Json } catch { }
+        return [pscustomobject]@{ Status = [int]$r.StatusCode; Json = $json; Raw = $text; Headers = $r.Headers }
     } catch {
         # Windows PowerShell 5.1 (WebException) and PowerShell 7 (HttpResponseException) both put the body in ErrorDetails
         $resp = $_.Exception.Response
@@ -150,7 +161,9 @@ if ($RunScan -and -not $Async) {
         param($uri, $body)
         try {
             $r = Invoke-WebRequest -Uri $uri -Method POST -Body $body -ContentType "application/fhir+json" -TimeoutSec 1800 -UseBasicParsing
-            [pscustomobject]@{ Status = [int]$r.StatusCode; Raw = $r.Content }
+            $c = $r.Content
+            if ($c -is [byte[]]) { $c = [Text.Encoding]::UTF8.GetString($c) }
+            [pscustomobject]@{ Status = [int]$r.StatusCode; Raw = $c }
         } catch {
             $resp = $_.Exception.Response
             if ($null -eq $resp) { [pscustomobject]@{ Status = 0; Raw = $_.Exception.Message } }

@@ -256,6 +256,60 @@ Clear `OI3DSimulationPly`, close OI3D, then work through this list:
 4. Run `Test-OI3DApi.ps1 -RunScan -Async -ScanType articulated -Format ply`.
 5. Optionally run `Test-OI3DApi.ps1 -RunScan -TestCancel -CancelAfterSeconds 5`. Return the turntable afterwards.
 
+### Manual API checks (no script)
+
+Some managed PCs only run signed PowerShell scripts, so `Test-OI3DApi.ps1` is refused even with
+`-ExecutionPolicy Bypass`. Commands typed at the prompt are not affected. First try `Unblock-File .\Test-OI3DApi.ps1`;
+if the script is still refused, paste the commands below **one line at a time** (press Enter after each line). They
+work in Windows PowerShell 5.1.
+
+Windows PowerShell 5.1 returns `application/fhir+json` bodies from `Invoke-WebRequest` as bytes, so
+`$r.Content | ConvertFrom-Json` gives nothing. Use `Invoke-RestMethod` to read JSON, as below.
+
+Read-only, nothing moves:
+
+```powershell
+Invoke-RestMethod http://localhost:5000/Device/scanner-001 | ConvertTo-Json -Depth 8
+Invoke-RestMethod 'http://localhost:5000/Device/scanner-001/$status' | ConvertTo-Json -Depth 8
+```
+
+Asynchronous scan. **The first line starts the scanner**: model on the table, door closed, hands clear, OI3D closed.
+It should print `202` and the status URL:
+
+```powershell
+$body = '{"resourceType":"Parameters","parameter":[{"name":"scanType","valueCode":"mod"},{"name":"frame","valueCode":"upper"}]}'; $r = Invoke-WebRequest 'http://localhost:5000/Device/scanner-001/$scan' -Method POST -Body $body -ContentType 'application/fhir+json' -Headers @{Prefer='respond-async'} -UseBasicParsing; $r.StatusCode; $url = $r.Headers['Content-Location']; $url
+```
+
+Poll every 5 seconds until the scan has ended. It prints `202 <progress>` lines, then `200`:
+
+```powershell
+do { Start-Sleep 5; $p = Invoke-WebRequest $url -UseBasicParsing; "$($p.StatusCode)  $($p.Headers['X-Progress'])" } while ($p.StatusCode -eq 202)
+```
+
+Read the result (the job is kept, so this does not scan again):
+
+```powershell
+$j = Invoke-RestMethod $url
+$j.entry[0].response.status
+[IO.File]::WriteAllBytes("$HOME\Desktop\bfd9010_scan.stl", [Convert]::FromBase64String($j.entry[0].resource.entry[0].resource.data))
+$j.entry[0].resource.entry[1].resource.issue | % { $_.details.text }
+```
+
+The second line should print `200 OK`. The last line lists the summary and the scan metadata. The same files are in the
+scan folder under `OI3DOutputPath`.
+
+To cancel a running scan (from any PowerShell window; paste the status URL in place of `$url` if it is a new window):
+
+```powershell
+Invoke-WebRequest $url -Method DELETE -UseBasicParsing
+```
+
+For other scan types, change `"mod"`/`"upper"` in `$body`, for example `"articulated"` with frame `"co"`. Add
+`,{"name":"format","valueCode":"ply"}` inside the `parameter` list to get the PLY with colours.
+
+First verified on the lab PC on 2026-12-07: an asynchronous `mod`/`upper` scan returned `200 OK` with the full
+metadata, and the STL was a closed, consistently oriented mesh of about 210,000 triangles.
+
 ## Known limitations
 
 * One scan at a time, and only while OI3D is closed.
