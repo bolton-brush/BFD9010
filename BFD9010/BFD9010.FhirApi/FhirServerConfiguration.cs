@@ -569,9 +569,33 @@ public static class FhirServerConfiguration
         return status == 0;
     }
 
-    /// <summary>True when the config selects the Ortho Insight 3D scanner (ScannerType = OI3D).</summary>
-    public static bool IsOI3D(ScanConfig? config) =>
-        string.Equals(config?.ScannerType, "OI3D", StringComparison.OrdinalIgnoreCase);
+    /// <summary>True when the config selects the Ortho Insight 3D scanner.</summary>
+    /// <remarks>
+    /// ScannerType = OI3D or Vidar is used as given. ScannerType = Auto (the default) picks OI3D when the Ortho Insight 3D
+    /// scanner tools are installed at OI3DInstallPath (or a simulation PLY is configured), so a fresh download needs no
+    /// configuration on a lab PC.
+    /// </remarks>
+    public static bool IsOI3D(ScanConfig? config)
+    {
+        if (config == null) return false;
+        string type = (config.ScannerType ?? string.Empty).Trim();
+        if (type.Equals("OI3D", StringComparison.OrdinalIgnoreCase)) return true;
+        if (type.Equals("Vidar", StringComparison.OrdinalIgnoreCase)) return false;
+        return !string.IsNullOrWhiteSpace(config.OI3DSimulationPly) || IsOI3DInstalled(config);
+    }
+
+    /// <summary>True when the OI3D scanner tools (OI3DScanner\MotorTest.exe) exist under OI3DInstallPath.</summary>
+    public static bool IsOI3DInstalled(ScanConfig config)
+    {
+        try
+        {
+            return File.Exists(Path.Combine(CreateOI3DOptions(config).ScannerDirectory, "MotorTest.exe"));
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary>Maps the OI3D keys of scan_config.ini to driver options.</summary>
     public static OI3DOptions CreateOI3DOptions(ScanConfig config)

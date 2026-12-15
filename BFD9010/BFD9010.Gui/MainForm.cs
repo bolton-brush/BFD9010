@@ -222,7 +222,9 @@ namespace BFD9010.Gui
                 bool configExists = File.Exists(resolvedConfigPath);
                 var config = ScanConfig.Load(_configPath);
 
-                string settingsText = $"Scan settings: {config.Offset2_DPI_X} DPI / {config.Offset0_BitDepth}-bit";
+                string settingsText = FhirServerConfiguration.IsOI3D(config)
+                    ? "Scanner: Ortho Insight 3D (OI3D application must be closed)"
+                    : $"Scan settings: {config.Offset2_DPI_X} DPI / {config.Offset0_BitDepth}-bit";
                 string configText = configExists
                     ? $"Config: {resolvedConfigPath}"
                     : $"Config: defaults (created {resolvedConfigPath})";

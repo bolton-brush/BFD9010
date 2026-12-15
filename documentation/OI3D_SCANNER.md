@@ -42,9 +42,14 @@ OI3D application.
 
 ## Configuration (`scan_config.ini`)
 
+**On a lab PC with OI3D installed, no configuration is needed.** BFD9010 creates `scan_config.ini` next to the exe on
+first start with `ScannerType = Auto`. Auto selects OI3D when `OI3DScanner\MotorTest.exe` exists under
+`OI3DInstallPath` (the OI3D default install folder), and Vidar otherwise. Users who download BFD9010 into their own
+profile (for example, a new download per student login) just unzip and start `bfd9010.exe`.
+
 ```ini
 [Scanner]
-ScannerType = OI3D
+ScannerType = Auto
 OI3DInstallPath = C:\Program Files (x86)\Ortho Insight 3D
 OI3DOutputPath = ~\Desktop\OI3DScans
 OI3DDefaultScanType = mod
@@ -54,7 +59,9 @@ OI3DScanTimeoutMinutes = 25
 OI3DSimulationPly =
 ```
 
-* `ScannerType = Vidar` (the default) keeps the existing Vidar behaviour unchanged.
+* `ScannerType = Auto` (the default) picks OI3D or Vidar as above. A simulation PLY (below) also selects OI3D.
+  `ScannerType = OI3D` or `ScannerType = Vidar` forces the choice, for example on a PC that has both. On a Vidar PC
+  without OI3D, Auto keeps the existing Vidar behaviour unchanged.
 * `OI3DOutputPath` gets one folder per scan, `yyyyMMdd-HHmmss_<type>`. Each folder holds:
   * the vendor output `S.ply`, `S.bnpts` and `S.txt`, kept unchanged;
   * `session.log`, a transcript of every pipe message;
@@ -229,7 +236,7 @@ dotnet test BFD9010\BFD9010.sln
 
 ### API test in simulation mode (no hardware)
 
-1. In `scan_config.ini`, set `ScannerType = OI3D` and `OI3DSimulationPly = <path of an earlier S.ply>`.
+1. In `scan_config.ini`, set `OI3DSimulationPly = <path of an earlier S.ply>` (with `ScannerType = Auto` or `OI3D`).
 2. Start BFD9010 (GUI, or CLI → `F`).
 3. Run the API checks:
 

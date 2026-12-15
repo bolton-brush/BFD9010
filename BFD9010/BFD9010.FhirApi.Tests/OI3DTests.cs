@@ -227,14 +227,33 @@ public class OI3DTests : IDisposable
     {
         string ini = Path.Combine(_dir, "new_config.ini");
         var config = BFD9010.Scanner.ScanConfig.Load(ini);          // creates the file with defaults
-        Assert.False(FhirServerConfiguration.IsOI3D(config));
+        config.OI3DInstallPath = Path.Combine(_dir, "no-oi3d-here");
+        Assert.False(FhirServerConfiguration.IsOI3D(config));      // Auto without OI3D installed -> Vidar
         string text = File.ReadAllText(ini);
-        Assert.Contains("ScannerType = Vidar", text);
+        Assert.Contains("ScannerType = Auto", text);
         Assert.Contains("OI3DDefaultScanType = mod", text);
 
         var reloaded = BFD9010.Scanner.ScanConfig.Load(ini);
         Assert.Equal(@"C:\Program Files (x86)\Ortho Insight 3D", reloaded.OI3DInstallPath);
         Assert.False(FhirServerConfiguration.CreateOI3DOptions(reloaded).IsSimulation);
+    }
+
+    [Fact]
+    public void ScanConfig_AutoSelectsOI3DWhenInstalled()
+    {
+        string install = Path.Combine(_dir, "Ortho Insight 3D");
+        var config = new BFD9010.Scanner.ScanConfig { ScannerType = "Auto", OI3DInstallPath = install };
+        Assert.False(FhirServerConfiguration.IsOI3D(config));
+
+        Directory.CreateDirectory(Path.Combine(install, "OI3DScanner"));
+        File.WriteAllBytes(Path.Combine(install, "OI3DScanner", "MotorTest.exe"), Array.Empty<byte>());
+        Assert.True(FhirServerConfiguration.IsOI3D(config));
+
+        config.ScannerType = "Vidar";                               // an explicit choice wins
+        Assert.False(FhirServerConfiguration.IsOI3D(config));
+        config.ScannerType = "oi3d";
+        config.OI3DInstallPath = Path.Combine(_dir, "elsewhere");
+        Assert.True(FhirServerConfiguration.IsOI3D(config));
     }
 
     // ---------------------------------------------------------------- simulated scans (pipe protocol)

@@ -46,8 +46,9 @@ namespace BFD9010.Scanner
         public string CorsOrigin { get; set; } = "https://wingate.case.edu";
 
         // Scanner selection
-        // ScannerType: "Vidar" (radiographic film scanner, default) or "OI3D" (Ortho Insight 3D desktop 3D model scanner)
-        public string ScannerType { get; set; } = "Vidar";
+        // ScannerType: "Auto" (default: OI3D if Ortho Insight 3D is installed on this PC, otherwise Vidar),
+        // "Vidar" (radiographic film scanner) or "OI3D" (Ortho Insight 3D desktop 3D model scanner)
+        public string ScannerType { get; set; } = "Auto";
 
         // Ortho Insight 3D settings (used only when ScannerType = OI3D; see documentation/OI3D_SCANNER.md)
         public string OI3DInstallPath { get; set; } = "C:\\Program Files (x86)\\Ortho Insight 3D";
@@ -220,7 +221,8 @@ namespace BFD9010.Scanner
             sb.AppendLine($"CorsOrigin = {CorsOrigin}");
             sb.AppendLine("");
             sb.AppendLine("[Scanner]");
-            sb.AppendLine("# ScannerType: Vidar (radiographic film scanner) or OI3D (Ortho Insight 3D desktop 3D model scanner)");
+            sb.AppendLine("# ScannerType: Auto (OI3D if Ortho Insight 3D is installed on this PC, otherwise Vidar),");
+            sb.AppendLine("#              Vidar (radiographic film scanner) or OI3D (Ortho Insight 3D desktop 3D model scanner)");
             sb.AppendLine($"ScannerType = {ScannerType}");
             sb.AppendLine("");
             sb.AppendLine("# Ortho Insight 3D settings (only used when ScannerType = OI3D). OI3D must be installed; its GUI must be closed.");
