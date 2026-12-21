@@ -18,6 +18,7 @@ public class FhirServerHost : IDisposable, IAsyncDisposable
     private readonly string? _configPath;
     private bool _disposed;
     private Services.ScannerService? _scannerService;
+    private Services.IScannerStatusSource? _statusSource;
 
     public FhirServerHost(string? configPath = null)
     {
@@ -47,7 +48,9 @@ public class FhirServerHost : IDisposable, IAsyncDisposable
         // Build the app
         var app = builder.Build();
 
-        _scannerService = app.Services.GetRequiredService<Services.ScannerService>();
+        // Vidar service (null when another scanner type is configured) and the common status source
+        _scannerService = app.Services.GetService<Services.ScannerService>();
+        _statusSource = app.Services.GetRequiredService<Services.IScannerStatusSource>();
 
         // Configure FHIR endpoints using shared configuration
         FhirServerConfiguration.ConfigureEndpoints(app);
@@ -81,6 +84,9 @@ public class FhirServerHost : IDisposable, IAsyncDisposable
     }
 
     public Services.ScannerService? ScannerService => _scannerService;
+
+    /// <summary>Status of whichever scanner is configured (Vidar or Ortho Insight 3D).</summary>
+    public Services.IScannerStatusSource? StatusSource => _statusSource;
 
     /// <summary>
     /// Stop the FHIR API server

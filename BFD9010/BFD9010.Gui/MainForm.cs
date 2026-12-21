@@ -19,7 +19,7 @@ namespace BFD9010.Gui
         private Label configLabel = null!;
         private LinkLabel urlLinkLabel = null!;
         private Label apiLabel = null!;
-        private ScannerService? _scannerService;
+        private IScannerStatusSource? _scannerService;
         private bool _statusSubscribed;
 
         public MainForm(string? configPath = null)
@@ -222,7 +222,9 @@ namespace BFD9010.Gui
                 bool configExists = File.Exists(resolvedConfigPath);
                 var config = ScanConfig.Load(_configPath);
 
-                string settingsText = $"Scan settings: {config.Offset2_DPI_X} DPI / {config.Offset0_BitDepth}-bit";
+                string settingsText = FhirServerConfiguration.IsOI3D(config)
+                    ? "Scanner: Ortho Insight 3D (OI3D application must be closed)"
+                    : $"Scan settings: {config.Offset2_DPI_X} DPI / {config.Offset0_BitDepth}-bit";
                 string configText = configExists
                     ? $"Config: {resolvedConfigPath}"
                     : $"Config: defaults (created {resolvedConfigPath})";
@@ -273,7 +275,7 @@ namespace BFD9010.Gui
                 return;
             }
 
-            _scannerService = _serverHost.ScannerService;
+            _scannerService = _serverHost.StatusSource;
             if (_scannerService == null)
             {
                 return;

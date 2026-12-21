@@ -1,5 +1,6 @@
 using BFD9010.FhirApi.Services;
 using BFD9010.Scanner;
+using BFD9010.Scanner.OI3D;
 using Hl7.Fhir.Model;
 using Hl7.Fhir.Serialization;
 using Microsoft.AspNetCore.Builder;
@@ -29,7 +30,18 @@ public static class FhirServerConfiguration
         // Add services
         builder.Services.AddEndpointsApiExplorer();
         builder.Services.AddSwaggerGen();
-        builder.Services.AddSingleton<ScannerService>();
+        if (IsOI3D(config))
+        {
+            // Ortho Insight 3D desktop 3D scanner (see documentation/OI3D_SCANNER.md)
+            builder.Services.AddSingleton(CreateOI3DOptions(config!));
+            builder.Services.AddSingleton<OI3DScannerService>();
+            builder.Services.AddSingleton<IScannerStatusSource>(sp => sp.GetRequiredService<OI3DScannerService>());
+        }
+        else
+        {
+            builder.Services.AddSingleton<ScannerService>();
+            builder.Services.AddSingleton<IScannerStatusSource>(sp => sp.GetRequiredService<ScannerService>());
+        }
 
         // Get CORS origins from config or use default
         string corsOrigins = config?.CorsOrigin ?? "https://wingate.case.edu";
@@ -45,18 +57,23 @@ public static class FhirServerConfiguration
                 {
                     policy.AllowAnyOrigin()
                           .AllowAnyMethod()
-                          .AllowAnyHeader();
+                          .AllowAnyHeader()
+                          .WithExposedHeaders(AsyncHeaders);
                 }
                 else
                 {
                     // In production, use configured origins
                     policy.WithOrigins(allowedOrigins)
                           .AllowAnyMethod()
-                          .AllowAnyHeader();
+                          .AllowAnyHeader()
+                          .WithExposedHeaders(AsyncHeaders);
                 }
             });
         });
     }
+
+    // Response headers of the FHIR async request pattern that browser clients (BFD9000) must be able to read.
+    private static readonly string[] AsyncHeaders = { "Content-Location", "X-Progress", "Retry-After" };
 
     /// <summary>
     /// Configure the HTTP request pipeline and register FHIR endpoints
@@ -71,6 +88,12 @@ public static class FhirServerConfiguration
         }
 
         app.UseCors("WingatePolicy");
+
+        if (app.Services.GetService<OI3DScannerService>() != null)
+        {
+            OI3DEndpoints.Map(app);
+            return;
+        }
 
         // FHIR Device endpoint - returns scanner information
         app.MapGet("/Device/{id}", (string id, [FromServices] ScannerService scanner) =>
@@ -535,8 +558,61 @@ public static class FhirServerConfiguration
     /// </summary>
     public static async Task<bool> InitializeScannerAsync(WebApplication app)
     {
+        var oi3d = app.Services.GetService<OI3DScannerService>();
+        if (oi3d != null)
+        {
+            return await oi3d.InitializeAsync();
+        }
+
         var scannerService = app.Services.GetRequiredService<ScannerService>();
         var status = await scannerService.InitializeAsync();
         return status == 0;
+    }
+
+    /// <summary>True when the config selects the Ortho Insight 3D scanner.</summary>
+    /// <remarks>
+    /// ScannerType = OI3D or Vidar is used as given. ScannerType = Auto (the default) picks OI3D when the Ortho Insight 3D
+    /// scanner tools are installed at OI3DInstallPath (or a simulation PLY is configured), so a fresh download needs no
+    /// configuration on a lab PC.
+    /// </remarks>
+    public static bool IsOI3D(ScanConfig? config)
+    {
+        if (config == null) return false;
+        string type = (config.ScannerType ?? string.Empty).Trim();
+        if (type.Equals("OI3D", StringComparison.OrdinalIgnoreCase)) return true;
+        if (type.Equals("Vidar", StringComparison.OrdinalIgnoreCase)) return false;
+        return !string.IsNullOrWhiteSpace(config.OI3DSimulationPly) || IsOI3DInstalled(config);
+    }
+
+    /// <summary>True when the OI3D scanner tools (OI3DScanner\MotorTest.exe) exist under OI3DInstallPath.</summary>
+    public static bool IsOI3DInstalled(ScanConfig config)
+    {
+        try
+        {
+            return File.Exists(Path.Combine(CreateOI3DOptions(config).ScannerDirectory, "MotorTest.exe"));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Maps the OI3D keys of scan_config.ini to driver options.</summary>
+    public static OI3DOptions CreateOI3DOptions(ScanConfig config)
+    {
+        var options = new OI3DOptions
+        {
+            InstallPath = config.OI3DInstallPath,
+            OutputPath = config.OI3DOutputPath,
+            LaserExposure = config.OI3DLaserExposure,
+            Quality = config.OI3DQuality,
+            ScanTimeout = TimeSpan.FromMinutes(config.OI3DScanTimeoutMinutes),
+            SimulationPlyPath = string.IsNullOrWhiteSpace(config.OI3DSimulationPly) ? null : config.OI3DSimulationPly,
+        };
+        if (OI3DScanTypeExtensions.TryParseScanType(config.OI3DDefaultScanType, out OI3DScanType type))
+        {
+            options.DefaultScanType = type;
+        }
+        return options;
     }
 }
